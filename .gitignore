@@ -1,6 +1,17 @@
 __pycache__/
 data/*
 !data/demo.json
-*.sqlite3
-*.sqlite3-shm
-*.sqlite3-wal
+
+# Local Tiger credentials, tokens, and private keys
+tiger_openapi*.properties*
+tools/**/*.properties*
+*.pem
+*.key
+
+# Local watchlists, SQLite journals, and backups
+*.sqlite*
+*.db
+*.db-*
+*.db3*
+tools/**/*.db.*
+tools/.venv/
