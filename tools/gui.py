@@ -575,9 +575,8 @@ def run(demo, claim):
     app.setFont(font(14))
     settings = QSettings("TigerWatch", "Desktop")
     try:
-        store = WatchlistDB(demo=demo)
-        if not login(store.db, settings):
-            store.close()
+        store = login(settings, demo=demo)
+        if store is None:
             return 0
         feed = Feed(demo=demo, claim=claim)
         window = Window(feed, store, settings)

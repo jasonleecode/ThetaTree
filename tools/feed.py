@@ -3,16 +3,16 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from contextlib import suppress
-from pathlib import Path
 from queue import SimpleQueue
 from threading import Event, Thread
 from time import monotonic, sleep
 
+from app_paths import AppPaths
 from market import MARKETS, RANGES, STOCKS, bars_from_frame, market_of, push_quote, snapshots
+from tiger_config import new_tiger_config
 from watchlist import WatchlistDB
-
-ROOT = Path(__file__).resolve().parent
 
 
 class FeedError(Exception):
@@ -52,15 +52,12 @@ def describe_error(exc):
 class TigerSource:
     def __init__(self, claim=False):
         from tigeropen.quote.quote_client import QuoteClient
-        from tigeropen.tiger_open_config import TigerOpenClientConfig
 
         logger = logging.getLogger("tiger_openapi")
         logger.disabled = True
-        self.config = TigerOpenClientConfig(props_path=str(ROOT))
+        self.config = new_tiger_config()
         if not self.config.tiger_id or not self.config.private_key:
-            raise FeedError("请检查项目目录下的 tiger_openapi_config.properties")
-        self.config.timeout = 6
-        self.config.retry_max_tries = 1
+            raise FeedError("请在登录页的「设置」中检查老虎 Key 配置文件")
         # Do not revoke a different device's market data access on startup.
         self.client = QuoteClient(self.config, logger=logger, is_grab_permission=claim)
         self.retry_live_at = 0
@@ -358,16 +355,26 @@ class Feed:
                 self.output.put(("minutes", symbol, bars))
 
 
-def check():
+def check(paths=AppPaths()):
     """Read the local watchlist only after authenticating at the terminal."""
     from password import terminal_login
-    store = WatchlistDB()
+    try:
+        store = WatchlistDB(paths.data_file, existing=True)
+    except (OSError, sqlite3.Error, ValueError):
+        print("无法打开自选数据库，请先运行 ./run.sh 检查路径并设置登录密码。")
+        return 1
     try:
         if not terminal_login(store.db):
             return 1
         stocks = store.stocks()
     finally:
         store.close()
+    try:
+        paths.validate_key()
+    except ValueError as exc:
+        print(exc)
+        return 1
+    paths.use_key()
     try:
         source = TigerSource()
     except Exception as exc:

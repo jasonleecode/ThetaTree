@@ -11,10 +11,11 @@ import pandas as pd
 from tigeropen.common.exceptions import ApiException, RequestException
 from tigeropen.push.pb.QuoteBasicData_pb2 import QuoteBasicData
 from tigeropen.tiger_open_config import TigerOpenClientConfig
+from urllib3 import PoolManager
 
 from feed import TigerSource, describe_error
 from market import (
-    ET, RANGES, STOCKS, Bar, Quote, bars_from_frame, merge_quote, months_ago,
+    ET, MARKETS, RANGES, STOCKS, Bar, Quote, bars_from_frame, merge_quote, months_ago,
     push_quote, series, snapshots,
 )
 
@@ -82,6 +83,22 @@ class MarketTests(TestCase):
 
 
 class TigerSDKTests(TestCase):
+    def test_shared_pool_retains_connections_for_parallel_workers(self):
+        with PoolManager() as manager, \
+             patch("tigeropen.common.util.web_utils.http_pool", manager), \
+             patch("tigeropen.tiger_open_config.TigerOpenClientConfig"), \
+             patch("tigeropen.quote.quote_client.QuoteClient"):
+            TigerSource()
+            pool = manager.connection_from_url("https://tiger.invalid/")
+            # Borrow and return connections without opening any network sockets.
+            count = len(MARKETS) + 3
+            with self.assertNoLogs("urllib3.connectionpool", level="WARNING"):
+                for _ in range(2):
+                    connections = [pool._get_conn(timeout=0) for _ in range(count)]
+                    for connection in connections:
+                        pool._put_conn(connection)
+            self.assertEqual(pool.num_connections, count)
+
     def test_delayed_quotes_and_recovering_live_access(self):
         with patch("tigeropen.tiger_open_config.TigerOpenClientConfig"), \
              patch("tigeropen.quote.quote_client.QuoteClient"):

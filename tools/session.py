@@ -10,8 +10,11 @@ from PyQt6.QtWidgets import (
     QPushButton, QToolButton, QToolTip, QVBoxLayout,
 )
 
+from app_paths import AppPaths
 from password import PasswordError, PasswordStore
+from path_panel import PathPanel
 from style import BLUE, INK, MUTED, font, glyph
+from watchlist import WatchlistDB, has_login
 from widgets import label
 
 
@@ -65,14 +68,6 @@ class PasswordDialog(QDialog):
     def __init__(self, passwords, mode, parent=None):
         super().__init__(parent)
         self.passwords = passwords
-        self.mode = mode
-        title, hint, action = {
-            "setup": ("设置登录密码", "首次使用，请设置至少 8 个字符的本机密码。", "设置并登录"),
-            "login": ("登录", "请输入本机登录密码，继续查看行情和持仓。", "登录"),
-            "unlock": ("已锁定", "请输入本机登录密码，继续上次的操作。", "解锁"),
-            "change": ("修改登录密码", "验证当前密码后，设置至少 8 个字符的新密码。", "保存新密码"),
-        }[mode]
-        self.setWindowTitle("自选行情  ·  " + title)
         self.setWindowIcon(QIcon(glyph("app", 48)))
         self.setFixedWidth(422)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -83,24 +78,28 @@ class PasswordDialog(QDialog):
             QLineEdit:focus {{border: 1px solid {BLUE}; background: white;}}
             QPushButton {{border-radius: 8px; background: #edf3ff; color: {BLUE}; border: none;}}
             QPushButton:hover {{background: #dfeafe;}}
-            #submit {{background: {BLUE}; color: white;}}
-            #submit:hover {{background: #174fc9;}}
+            #submit, #applyPaths {{background: {BLUE}; color: white;}}
+            #submit:hover, #applyPaths:hover {{background: #174fc9;}}
+            #submit:disabled {{background: #e2e8f2; color: {MUTED};}}
         """)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 29, 32, 26)
         layout.setSpacing(10)
-        brand = QHBoxLayout()
+        brand = self.brand = QHBoxLayout()
         brand.setSpacing(10)
         icon = QLabel()
         icon.setPixmap(glyph("app", 35))
         brand.addWidget(icon)
         brand.addWidget(label("自选行情", 18, INK, True))
         brand.addStretch()
-        brand.addWidget(label("本机登录", 12, MUTED))
+        if mode in ("change", "unlock"):
+            brand.addWidget(label("本机登录", 12, MUTED))
         layout.addLayout(brand)
         layout.addSpacing(10)
-        layout.addWidget(label(title, 24, INK, True))
-        layout.addWidget(label(hint, 13, MUTED))
+        self.title = label("", 24, INK, True)
+        self.hint = label("", 13, MUTED)
+        layout.addWidget(self.title)
+        layout.addWidget(self.hint)
         layout.addSpacing(5)
         self.fields = []
 
@@ -118,22 +117,21 @@ class PasswordDialog(QDialog):
             return field
 
         self.current = entry("当前密码") if mode == "change" else None
-        changing = mode in ("setup", "change")
-        self.password = entry("新密码" if changing else "登录密码")
-        self.confirmation = entry("再次输入新密码") if changing else None
+        self.password = entry("登录密码")
+        self.confirmation = entry("再次输入新密码") if mode != "unlock" else None
         self.message = label("", 13, "#b53744")
         self.message.setWordWrap(True)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.hide()
         layout.addWidget(self.message)
-        note = "请妥善保管密码，程序无法找回原密码。" if changing else "连续 5 分钟未操作将自动锁定。"
-        layout.addWidget(label(note, 12, MUTED))
+        self.note = label("", 12, MUTED)
+        layout.addWidget(self.note)
         layout.addSpacing(6)
         actions = QHBoxLayout()
         self.cancel = QPushButton("取消" if mode == "change" else "退出程序")
         self.cancel.setAutoDefault(False)
         self.cancel.clicked.connect(self.reject)
-        self.submit = QPushButton(action)
+        self.submit = QPushButton()
         self.submit.setObjectName("submit")
         self.submit.setDefault(True)
         self.submit.clicked.connect(self.accept)
@@ -143,12 +141,35 @@ class PasswordDialog(QDialog):
             button.setFont(font(14, True))
             actions.addWidget(button, weight)
         layout.addLayout(actions)
+        self.set_mode(mode)
+
+    def set_mode(self, mode):
+        self.mode = mode
+        title, hint, action = {
+            "setup": ("设置登录密码", "首次使用，请设置至少 8 个字符的本机密码。", "设置并登录"),
+            "login": ("登录", "请输入本机登录密码，继续查看行情和持仓。", "登录"),
+            "unlock": ("已锁定", "请输入本机登录密码，继续上次的操作。", "解锁"),
+            "change": ("修改登录密码", "验证当前密码后，设置至少 8 个字符的新密码。", "保存新密码"),
+        }[mode]
+        self.setWindowTitle("自选行情  ·  " + title)
+        self.title.setText(title)
+        self.hint.setText(hint)
+        self.submit.setText(action)
+        changing = mode in ("setup", "change")
+        self.note.setText("请妥善保管密码，程序无法找回原密码。" if changing else "连续 5 分钟未操作将自动锁定。")
+        self.password.setPlaceholderText("新密码" if changing else "登录密码")
+        self.password.setAccessibleName(self.password.placeholderText())
+        if self.confirmation is not None:
+            self.confirmation.setVisible(changing)
+        self.message.hide()
+        for field in self.fields:
+            field.clear()
         self.fields[0].setFocus()
         self.adjustSize()
 
     def accept(self):
         try:
-            if self.confirmation is None:
+            if self.mode in ("login", "unlock"):
                 self.passwords.verify(self.password.text())
             else:
                 self.passwords.save(self.password.text(), self.confirmation.text(),
@@ -170,14 +191,115 @@ class PasswordDialog(QDialog):
         super().done(result)
 
 
-def login(db, settings=None):
-    passwords = PasswordStore(db)
-    mode = "login" if passwords.configured() else "setup"
-    dialog = PasswordDialog(passwords, mode)
+class LoginDialog(PasswordDialog):
+    """Select the files before authenticating against the chosen database."""
+    def __init__(self, settings, *, demo=False):
+        super().__init__(None, "login")
+        self.settings = settings
+        self.demo = demo
+        self.store = None
+        self.existing = None
+        self.paths = AppPaths.load(settings)
+        self.settings_button = QPushButton("设置")
+        self.settings_button.setCheckable(True)
+        self.settings_button.setAutoDefault(False)
+        self.settings_button.setFixedSize(64, 32)
+        self.settings_button.setFont(font(13, True))
+        self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.brand.addWidget(self.settings_button)
+        self.panel = PathPanel()
+        self.panel.hide()
+        self.layout().addWidget(self.panel)
+        self.settings_button.toggled.connect(self.toggle_settings)
+        self.panel.apply.clicked.connect(self.apply_settings)
+        self.panel.cancel.clicked.connect(self.settings_button.click)
+        self.configure(self.paths)
+
+    def configure(self, paths, *, save=False):
+        try:
+            if not self.demo or paths.key != self.paths.key:
+                paths.validate_key()
+            existing = paths.database is not None or paths.data_file.exists()
+            configured = existing and has_login(paths.data_file)
+            if save:
+                paths.save(self.settings)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            self.path_error(str(exc) if isinstance(exc, ValueError)
+                            else "无法读取自选数据库，请检查文件格式和访问权限。")
+            return
+        self.paths = paths
+        self.existing = existing
+        self.set_mode("login" if configured else "setup")
+        self.settings_button.setChecked(False)
+        self.submit.setEnabled(True)
+        self.password.setFocus()
+        self.adjustSize()
+        fit_screen(self)
+
+    def path_error(self, message):
+        self.settings_button.setChecked(True)
+        self.panel.error.setText(message)
+        self.panel.error.show()
+        self.adjustSize()
+        fit_screen(self)
+
+    def toggle_settings(self, opened):
+        if opened:
+            self.panel.populate(self.paths)
+            self.message.hide()
+        self.panel.setVisible(opened)
+        self.submit.setEnabled(not opened and self.existing is not None)
+        self.panel.apply.setDefault(opened)
+        self.submit.setDefault(not opened)
+        self.settings_button.setText("收起" if opened else "设置")
+        (self.panel.key if opened else self.password).setFocus()
+        self.adjustSize()
+        fit_screen(self)
+
+    def apply_settings(self):
+        try:
+            paths = self.panel.paths()
+        except ValueError as exc:
+            self.path_error(str(exc))
+            return
+        self.configure(paths, save=True)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.settings_button.isChecked():
+            self.settings_button.setChecked(False)
+            return
+        super().keyPressEvent(event)
+
+    def accept(self):
+        if not self.submit.isEnabled():
+            return
+        try:
+            if not self.demo:
+                self.paths.validate_key()
+            store = WatchlistDB(self.paths.data_file, demo=self.demo, existing=self.existing)
+        except ValueError as exc:
+            self.path_error(str(exc))
+            return
+        except (OSError, sqlite3.Error):
+            self.path_error("无法打开自选数据库，请检查文件和读写权限。")
+            return
+        self.existing = True
+        self.passwords = PasswordStore(store.db)
+        super().accept()
+        if self.result() == QDialog.DialogCode.Accepted:
+            self.store = store
+        else:
+            store.close()
+
+
+def login(settings, *, demo=False):
+    dialog = LoginDialog(settings, demo=demo)
     restore_geometry(settings, "login", dialog)
-    result = dialog.exec()
+    dialog.exec()
     save_geometry(settings, "login", dialog)
-    return result == QDialog.DialogCode.Accepted
+    if dialog.store is not None and not demo:
+        dialog.paths.use_key()
+    return dialog.store
 
 
 class SessionGuard(QObject):

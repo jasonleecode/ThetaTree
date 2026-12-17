@@ -14,7 +14,6 @@ from feed import Feed
 from gui import Window
 from session import login, restore_geometry, save_geometry
 from style import font
-from watchlist import WatchlistDB
 
 
 class LayoutTests(TestCase):
@@ -76,8 +75,6 @@ class LayoutTests(TestCase):
             second.close()
 
     def test_login_and_locked_exit_preserve_separate_locations(self):
-        store = WatchlistDB(":memory:")
-        self.addCleanup(store.close)
         positions = []
 
         def cancel():
@@ -88,7 +85,7 @@ class LayoutTests(TestCase):
 
         for _ in range(2):
             QTimer.singleShot(20, cancel)
-            self.assertFalse(login(store.db, self.settings()))
+            self.assertIsNone(login(self.settings()))
         self.assertEqual(positions[-1], QPoint(125, 160))
         window = self.main_window()
         window.move(45, 66)

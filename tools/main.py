@@ -45,8 +45,10 @@ def main():
     args = parser.parse_args()
     prepare_linux(args.check)
     if args.check:
+        from PyQt6.QtCore import QSettings
+        from app_paths import AppPaths
         from feed import check
-        return check()
+        return check(AppPaths.load(QSettings("TigerWatch", "Desktop")))
     from gui import run
     return run(args.demo, args.claim)
 

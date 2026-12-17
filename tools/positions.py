@@ -2,12 +2,12 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 import logging
-from pathlib import Path
 import re
 import sqlite3
 from threading import Event, Thread
 
 from market import MARKETS, exchange
+from tiger_config import new_tiger_config
 from watchlist import normalize
 
 
@@ -136,26 +136,20 @@ class TigerPositions:
 
     @staticmethod
     def clients_for(paper):
-        from tigeropen.tiger_open_config import TigerOpenClientConfig, AccountUtil
+        from tigeropen.tiger_open_config import AccountUtil
         from tigeropen.trade.trade_client import TradeClient
 
         logger = logging.getLogger("tiger_openapi")
         logger.disabled = True
 
-        def config():
-            cfg = TigerOpenClientConfig(props_path=str(Path(__file__).resolve().parent))
-            cfg.retry_max_tries = 1
-            cfg.timeout = 6
-            return cfg
-
-        profiles = TradeClient(config(), logger=logger).get_managed_accounts()
+        profiles = TradeClient(new_tiger_config(), logger=logger).get_managed_accounts()
         if not profiles:
             raise ValueError("missing accounts")
         accounts = sorted({p.account for p in profiles if p.account
                            and AccountUtil.is_paper_account(p.account) == paper})
         clients = []
         for account in accounts:
-            cfg = config()
+            cfg = new_tiger_config()
             cfg.account = account
             cfg.is_paper = paper
             cfg.refresh_server_info()

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import QSettings, QTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialog, QLineEdit, QMessageBox
 
@@ -113,6 +113,9 @@ class SessionTests(TestCase):
         return w
 
     def test_setup_and_login_dialog(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        settings = QSettings(str(Path(directory.name) / "desktop.ini"), QSettings.Format.IniFormat)
         modes = []
 
         def setup():
@@ -122,12 +125,15 @@ class SessionTests(TestCase):
             dialog.confirmation.setText(self.secret)
             dialog.submit.click()
 
-        QTimer.singleShot(0, setup)
-        self.assertTrue(login(self.store.db))
-        QTimer.singleShot(0, lambda: self.app.activeModalWidget().reject())
-        self.assertFalse(login(self.store.db))
+        with patch("app_paths.DATABASE", Path(directory.name) / "watchlist.sqlite3"):
+            QTimer.singleShot(0, setup)
+            store = login(settings)
+            self.assertIsNotNone(store)
+            self.addCleanup(store.close)
+            QTimer.singleShot(0, lambda: self.app.activeModalWidget().reject())
+            self.assertIsNone(login(settings))
         self.assertEqual(modes, ["setup"])
-        d = PasswordDialog(PasswordStore(self.store.db), "login")
+        d = PasswordDialog(PasswordStore(store.db), "login")
         d.show()
         self.assertEqual(d.password.echoMode(), QLineEdit.EchoMode.Password)
         d.password.setText("incorrect")

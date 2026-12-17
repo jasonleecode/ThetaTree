@@ -1,4 +1,5 @@
 """SQLite storage for the watchlist, manual holdings and alerts."""
+from contextlib import closing
 import re
 import sqlite3
 from pathlib import Path
@@ -32,11 +33,40 @@ def normalize(market, value):
     raise ValueError("请输入正确的股票代码")
 
 
+def _check_watchlist(db):
+    """Reject unrelated databases before changing permissions or migrating."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if not 1 <= version <= 5:
+        raise ValueError("请选择本程序支持的自选数据库。")
+    db.execute("SELECT id,market,symbol,name,full_name FROM watchlist LIMIT 0")
+    return version
+
+
+def has_login(path):
+    """Inspect an existing database without creating it or running migrations."""
+    from password import PasswordStore
+    if not path.is_file():
+        raise ValueError("找不到自选数据库，请重新选择文件。")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        return _check_watchlist(db) >= 5 and PasswordStore(db).configured()
+
+
 class WatchlistDB:
-    def __init__(self, path=DATABASE, *, demo=False):
-        self.db = sqlite3.connect(path, timeout=1)
-        if str(path) != ":memory:":
-            Path(path).chmod(0o600)
+    def __init__(self, path=DATABASE, *, demo=False, existing=False):
+        # mode=rw prevents silently replacing a missing, previously selected file.
+        target = Path(path).absolute().as_uri() + "?mode=rw" if existing else path
+        self.db = sqlite3.connect(target, uri=existing, timeout=1)
+        try:
+            if existing:
+                _check_watchlist(self.db)
+            if str(path) != ":memory:":
+                Path(path).chmod(0o600)
+            self._initialize(demo)
+        except Exception:
+            self.db.close()
+            raise
+
+    def _initialize(self, demo):
         self.db.execute("PRAGMA foreign_keys=ON")
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
