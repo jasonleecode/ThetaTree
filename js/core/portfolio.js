@@ -6,6 +6,9 @@ export const daysBetween = (a, b) =>
   Math.round((Date.parse(b) - Date.parse(a)) / day);
 export const units = (p) =>
   p.quantity * (p.type === "stock" ? 1 : p.multiplier);
+// Market views include the fraction of the NY trading day left until 16:00.
+export const isOpen = (p, b) =>
+  p.expiration > b.asOf || (p.expiration === b.asOf && b.dayFraction > 0);
 export function model(
   p,
   book,
@@ -19,14 +22,18 @@ export function model(
     p.type,
     spot,
     p.strike,
-    Math.max(0, daysBetween(date, p.expiration)) / 365,
+    Math.max(
+      0,
+      daysBetween(date, p.expiration) +
+        (date === book.asOf ? book.dayFraction ?? 0 : 0),
+    ) / 365,
     iv,
     book.rate,
     book.dividend,
   );
 }
 export function mark(p, b) {
-  return p.type !== "stock" && p.expiration > b.asOf && p.market != null
+  return p.type !== "stock" && isOpen(p, b) && p.market != null
     ? p.market
     : model(p, b).price;
 }
@@ -51,11 +58,12 @@ export function totals(b) {
   };
 }
 // Opening inventory is a snapshot. Trades after that move cash exactly once.
-export function closePosition(b, id) {
+export function closePosition(b, id, fill) {
   const p = b.positions.find((p) => p.id === id);
   if (!p) throw Error("持仓不存在");
-  const price = mark(p, b),
-    flow = price * units(p);
+  const price = fill ?? mark(p, b);
+  if (!Number.isFinite(price) || price < 0) throw Error("平仓价格无效");
+  const flow = price * units(p);
   return {
     ...b,
     cash: b.cash + flow,
@@ -70,7 +78,7 @@ export function closePosition(b, id) {
         type: p.type,
         quantity: p.quantity,
         cashflow: flow,
-        realized: pnl(p, b),
+        realized: (price - p.entry) * units(p) - p.commission,
       },
     ],
   };

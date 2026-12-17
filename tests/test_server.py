@@ -1,9 +1,9 @@
 import json
 from pathlib import Path
-import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -54,7 +54,7 @@ class WatchlistAPITest(unittest.TestCase):
         restored = self.request()[1]
         self.assertEqual(restored, saved)
         self.assertEqual(restored['items'], payload['items'])
-        with sqlite3.connect(self.database) as db:
+        with server.connect(self.database) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM watchlist_stocks').fetchone()[0], 2)
 
     def test_empty_list_remains_initialized(self):
@@ -99,6 +99,21 @@ class WatchlistAPITest(unittest.TestCase):
         restored = self.request(path=path)[1]
         self.assertEqual(restored['revision'], 1)
         self.assertEqual(restored['store']['assets'][0]['workspace']['book']['legs'][0]['qty'], -2)
+        self.assertFalse(self.request()[1]['initialized'])
+
+    def test_portfolio_quotes_read_only(self):
+        path = '/api/portfolio-quotes'
+        payload = dict(symbols=['AAPL'], contracts=[])
+        self.http.feed = 'public'
+        with patch('server.portfolio_feed.quotes', return_value=dict(stocks={'AAPL': {'price': 90}})) as feed:
+            status, data = self.request('POST', payload, path)
+            self.assertEqual(status, 200)
+            self.assertEqual(data['stocks']['AAPL']['price'], 90)
+            self.assertEqual(self.request('POST', {**payload, 'cash': 300}, path)[0], 400)
+            self.assertEqual(self.request('POST', payload, path, {'Content-Type': 'text/plain'})[0], 415)
+            self.assertEqual(self.request('POST', payload, path, {
+                'Origin': 'https://example.com', 'Content-Type': 'application/json'})[0], 403)
+            feed.assert_called_once_with('public', ['AAPL'], [])
         self.assertFalse(self.request()[1]['initialized'])
 
     def test_protect_files_and_cross_origin_writes(self):

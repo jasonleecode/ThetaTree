@@ -1,4 +1,4 @@
-import { daysBetween, mark, model, units } from "../core/portfolio.js";
+import { daysBetween, mark, model, units, isOpen } from "../core/portfolio.js";
 import { risk } from "../core/risk.js";
 import { aggregate } from "../core/greeks.js";
 import { insurance } from "../strategy/insurance.js";
@@ -9,6 +9,14 @@ export function alerts(b) {
   const add = (level, title, detail) => out.push({ level, title, detail });
   const fmt = (x) => Number(x.toFixed(2));
   for (const p of b.positions.filter((p) => p.type !== "stock")) {
+    if (!isOpen(p, b)) {
+      add(
+        "CRITICAL",
+        p.symbol + " · 待核实结算",
+        p.expiration + " 已到期，不再计入保护或指派覆盖。",
+      );
+      continue;
+    }
     const d = daysBetween(b.asOf, p.expiration),
       spot = b.quotes[p.symbol],
       price = mark(p, b);
@@ -140,7 +148,7 @@ export function alerts(b) {
     }
   }
   const r = risk(b.positions, b);
-  if (r.reserve < 0)
+  if (r.assignment > 0 && r.reserve < 0)
     add(
       "CRITICAL",
       "指派现金不足",
@@ -172,15 +180,30 @@ export function alerts(b) {
         b.budget +
         "。缩减新增保费可控制成本，同时减少新增保护。",
     );
-  const gamma = aggregate(b.positions, b).gamma;
-  if (gamma < -t.shortGamma)
-    add(
-      "WARNING",
-      "组合净负 Gamma",
-      fmt(gamma) +
-        " < −" +
-        t.shortGamma +
-        "。减少卖方合约可降低剧烈波动时的再对冲需求。",
+  for (const symbol of new Set(b.positions.map((p) => p.symbol))) {
+    const { gamma, delta } = aggregate(
+      b.positions.filter((p) => p.symbol === symbol),
+      b,
     );
+    if (t.deltaLimit && Math.abs(delta) > t.deltaLimit)
+      add(
+        "WARNING",
+        symbol + " · 净 Delta 超限",
+        "净 Delta " +
+          fmt(delta) +
+          " 股，绝对值超过 " +
+          t.deltaLimit +
+          " 股。复核标的方向敞口与交割需求。",
+      );
+    if (gamma < -t.shortGamma)
+      add(
+        "WARNING",
+        symbol + " · 净负 Gamma",
+        fmt(gamma) +
+          " < −" +
+          t.shortGamma +
+          "。减少卖方合约可降低剧烈波动时的再对冲需求。",
+      );
+  }
   return out;
 }

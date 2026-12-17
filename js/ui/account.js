@@ -18,9 +18,9 @@ export function settings(b) {
   return (
     '<form id="settings">' +
     panel(
-      "Account inputs",
+      "账户与手动估值",
       '<div class="fields">' +
-        field("估值日", "asOf", b.asOf, "date", "required") +
+        field("手动估值日", "asOf", b.asOf, "date", "required") +
         field("快照现金余额 · USD", "cash", b.cash, "number", "required") +
         field("无风险利率 · %", "rate", 100 * b.rate, "number", "required") +
         field(
@@ -70,8 +70,8 @@ export function settings(b) {
     ) +
     "</form>" +
     panel(
-      "Workspace data",
-      '<div class="actions"><button data-export>导出 JSON</button><button data-import>导入 JSON</button><a href="legacy.html">打开旧版比率价差终端</a></div><p class="note">导入前校验版本、日期、数量、乘数及报价。确认后替换当前本地账户。</p>',
+      "行情与账户数据",
+      '<div class="actions"><button data-export>导出 JSON</button><button data-import>导入 JSON</button><button data-empty>新建空账户</button><button data-demo>载入演示账户</button><a href="legacy.html">打开旧版比率价差终端</a></div><p class="note">导入、新建及演示都会在确认后替换当前本地账户。自动行情按美东日期估值。公开模式只提供标的价格，期权使用备用 IV。服务端使用 --feed alpaca 可接入 SIP / OPRA 行情。</p>',
     )
   );
 }
@@ -197,8 +197,8 @@ export function journalPage(b, period) {
           losses.length
             ? number(sum(gains, "realized") / -sum(losses, "realized"))
             : gains.length
-              ? "∞"
-              : "—",
+            ? "∞"
+            : "—",
         ),
       select(
         "统计周期",

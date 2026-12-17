@@ -1,9 +1,12 @@
 import { model, mark, units } from "./portfolio.js";
 export function payoff(positions, b, spot, date, base = "cost", ivShift = 0) {
+  // 0DTE expiry scenarios settle at the close, while the mark basis and
+  // current Greeks still refer to the intraday book.
+  const pricing = b.settleToday ? { ...b, dayFraction: 0 } : b;
   return positions.reduce((sum, p) => {
     const value = model(
       p,
-      b,
+      pricing,
       spot,
       date,
       Math.max(0, (p.iv ?? 0) + ivShift),
@@ -28,7 +31,7 @@ export function expiryStats(positions, b) {
       ...positions.filter((p) => p.type !== "stock").map((p) => p.strike),
     ]),
   ].sort((a, b) => a - b);
-  const f = (x) => payoff(positions, b, x, date),
+  const f = (x) => payoff(positions, { ...b, dayFraction: 0 }, x, date),
     values = strikes.map(f);
   const slope = positions
     .filter((p) => p.type !== "put")

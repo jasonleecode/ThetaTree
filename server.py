@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Local ThetaTree web server and SQLite watchlist storage (Python stdlib only)."""
+from contextlib import closing, contextmanager
 from datetime import datetime
-from market_data import MarketData
 import argparse
 import json
 import math
 import mimetypes
+import os
 import re
 import sqlite3
 from http import HTTPStatus
@@ -13,6 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+
+from market_data import MarketData
+import portfolio_feed
 
 ROOT = Path(__file__).resolve().parent
 SYMBOL = re.compile(r'^(NASDAQ|NYSE|AMEX|HKEX|SSE|SZSE):[A-Z0-9][A-Z0-9.-]{0,19}$')
@@ -83,10 +87,11 @@ def fetch_quote(symbol, period):
                 timezone=meta.get('exchangeTimezoneName') or 'UTC')
 
 
+@contextmanager
 def connect(path):
-    db = sqlite3.connect(path, timeout=10)
-    db.execute('PRAGMA foreign_keys = ON')
-    return db
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.execute('PRAGMA foreign_keys = ON')
+        yield db
 
 
 def initialize(path):
@@ -256,6 +261,27 @@ class Handler(BaseHTTPRequestHandler):
             # Never expose SQLite files, source files or repository metadata.
             self.reply(HTTPStatus.NOT_FOUND, {'error': '未找到资源'})
 
+    def do_POST(self):
+        if self.path != '/api/portfolio-quotes':
+            self.reply(HTTPStatus.NOT_FOUND, {'error': '未找到接口'})
+            return
+        origin = self.headers.get('Origin')
+        if origin and origin != 'http://' + self.headers.get('Host', ''):
+            self.reply(HTTPStatus.FORBIDDEN, {'error': '不允许跨站请求'})
+            return
+        if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+            self.reply(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {'error': '需要 application/json'})
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 8192:
+                raise ValueError
+            identifiers = portfolio_feed.instruments(json.loads(self.rfile.read(length)))
+        except (ValueError, UnicodeDecodeError):
+            self.reply(HTTPStatus.BAD_REQUEST, {'error': '无效行情代码或超出每批 100 个标的 / 100 份合约的限制'})
+            return
+        self.reply(HTTPStatus.OK, portfolio_feed.quotes(self.server.feed, *identifiers))
+
     def do_PUT(self):
         if self.path not in ('/api/watchlist', '/api/workspace'):
             self.reply(HTTPStatus.NOT_FOUND, {'error': '未找到接口'})
@@ -316,10 +342,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8000)
     parser.add_argument('--db', type=Path, default=ROOT / 'data' / 'thetatree.sqlite3')
+    parser.add_argument('--feed', choices=['public', 'alpaca', 'indicative'],
+                        default=os.getenv('THETATREE_FEED', 'public'), help='持仓行情源')
     args = parser.parse_args()
+    if args.feed not in ('public', 'alpaca', 'indicative'):
+        parser.error('无效的 THETATREE_FEED')
     initialize(args.db)
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Handler)
     server.database = args.db
+    server.feed = args.feed
     server.market = MarketData(fetch_quote, lambda: subscriptions(args.db))
     print(f'ThetaTree: http://127.0.0.1:{args.port}  SQLite: {args.db}', flush=True)
     try:

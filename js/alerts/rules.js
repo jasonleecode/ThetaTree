@@ -12,6 +12,7 @@ export const rules = {
   callDelta: [0.7, "Short Call 最大 Delta"],
   nearStrike: [3, "接近行权价 · %"],
   shortDte: [3, "卖方近到期 · 天"],
+  deltaLimit: [0, "单标的净 |Delta| 上限 · 股（0 关闭）"],
   shortGamma: [20, "净负 Gamma 警戒 · 股/$1"],
 };
 export const thresholds = (b) =>

@@ -330,7 +330,7 @@ td:not(:first-child),
   border-top: 0;
 }
 .riskrow span,
-.listrow span {
+.listrow > span {
   color: var(--muted);
 }
 .ringarea {
@@ -673,4 +673,97 @@ a {
 #sandbox output {
   font: 600 16px monospace;
   color: var(--text);
+}
+
+.feed, .demo-notice {
+  margin: 0 0 16px;
+  padding: 11px 16px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--side);
+  color: var(--muted);
+  font-size: 13px;
+}
+.feedtop, .demo-notice {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.feed .row {
+  gap: 8px 16px;
+}
+.feed strong {
+  font: 600 15px ui-monospace, monospace;
+  color: var(--text);
+}
+.feed small {
+  margin-top: 7px;
+  overflow-wrap: anywhere;
+}
+.feed button, .demo-notice button, .panelhead button {
+  font-size: 13px;
+  padding: 5px 10px;
+}
+.demo-notice {
+  color: var(--amber);
+}
+.advice {
+  padding: 10px 0;
+  font-size: 14px;
+}
+.advice small {
+  margin-top: 4px;
+  line-height: 1.6;
+}
+.advice + .advice {
+  border-top: 1px solid var(--line);
+}
+.onboard {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr;
+  gap: 30px;
+  padding: 22px 0;
+  align-items: center;
+  border-block: 1px solid var(--line);
+}
+.onboard h3 {
+  font-size: 22px;
+}
+.onboard p {
+  color: var(--muted);
+  max-width: 36em;
+  margin: 10px 0 20px;
+}
+.onboard .listrow:first-child {
+  border-top: 0;
+}
+.maincols > .panel:first-child {
+  display: flex;
+  flex-direction: column;
+}
+.maincols .chartbox {
+  flex: 1;
+  min-height: 285px;
+  max-height: 510px;
+}
+#closeForm label, dialog .actions {
+  margin-top: 14px;
+}
+@media (min-width: 801px) {
+  .maincols {
+    grid-template-columns: minmax(0, 1.9fr) minmax(295px, 1fr);
+  }
+}
+@media (max-width: 900px) {
+  .onboard, .maincols {
+    grid-template-columns: 1fr;
+  }
+  .metric, .greekgrid strong {
+    overflow-wrap: anywhere;
+  }
+  .greekgrid > div {
+    padding: 0 5px;
+  }
 }

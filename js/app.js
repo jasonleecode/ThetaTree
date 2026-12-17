@@ -1,7 +1,6 @@
 import { rules } from "./alerts/rules.js";
-import { load, save, validate } from "./core/storage.js";
+import { load, save, validate, emptyBook } from "./core/storage.js";
 import {
-  addDays,
   closePosition,
   daysBetween,
   mark,
@@ -18,10 +17,9 @@ import {
   panel,
   table,
   field,
-  esc,
   legName,
 } from "./ui/components.js";
-import { draw, chartBox, clearChart } from "./ui/charts.js";
+import { draw, clearChart } from "./ui/charts.js";
 import { dashboard, holdings, greekPanel } from "./ui/dashboard.js";
 import {
   scenario,
@@ -38,23 +36,42 @@ import {
 } from "./ui/account.js";
 import { editor, readPosition, updateEstimate } from "./ui/editor.js";
 
+import { QuoteMonitor } from "./core/monitor.js";
+import { today, fetchQuotes, easternTime } from "./core/market.js";
+import { feedBar, greekRows, welcome } from "./ui/monitor.js";
 import { mountMarketWatch } from "./ui/market-watch.js";
 
 import { mountSandbox } from "./ui/sandbox.js";
 let leaveMarket, leaveSandbox;
 const app = document.querySelector("#app"),
   dialog = document.querySelector("#dialog");
-let b,
+let account,
   revision = 0,
-  symbol = "TQQQ",
+  symbol = "",
   scenarioInputs = {},
   rollInputs = {},
   period = "all",
-  dashboardMode = "expiry",
+  dashboardMode = "profile",
   busy = false;
+const monitor = new QuoteMonitor(() => {
+  if (
+    account &&
+    !busy &&
+    !dialog.open &&
+    !document.activeElement.matches("input,select,textarea") &&
+    pages.indexOf(page()) <= 6
+  )
+    render();
+});
+const hasDemo = (book) =>
+  book.positions.some((p) => ["demo-put", "demo-stock"].includes(p.id));
+const editingBook = () =>
+  monitor.enabled && account.asOf < today()
+    ? { ...account, asOf: today() }
+    : account;
 const titles = [
-  "Portfolio overview",
-  "Portfolio",
+  "持仓与风险",
+  "持仓管理",
   "Payoff analyzer",
   "Roll analyzer",
   "Antifragility lab",
@@ -66,7 +83,7 @@ const titles = [
   "Workspace settings",
 ];
 const descriptions = [
-  "Harvest Theta. Own Convexity. Survive Uncertainty.",
+  "跟踪组合盈亏、尾部敞口与保护成本。",
   "管理股票、期权及组合持仓。",
   "比较标的价格、时间与波动率对损益的影响。",
   "比较平旧开新的现金流、损益与 Greeks。",
@@ -116,46 +133,33 @@ function render() {
     )
     .join("");
   document.querySelector("#crumb").textContent = active;
-  if (!Object.hasOwn(b.quotes, symbol)) symbol = Object.keys(b.quotes)[0];
-  const c = scenario(
-    b,
-    symbol,
-    active === "Dashboard"
-      ? dashboardMode === "today"
-        ? { days: 0 }
-        : {}
-      : scenarioInputs,
-  );
+  const view = monitor.view(),
+    b = view.book;
+  const symbols = [...new Set(b.positions.map((p) => p.symbol))];
+  if (!symbols.includes(symbol)) symbol = symbols[0] ?? "";
+  const c = scenario(b, symbol, active === "Dashboard" ? {} : scenarioInputs);
   let content,
     series,
+    xs,
+    history,
     legs = c.legs,
     spot = c.spot;
-  switch (active) {
+  const empty = !symbols.length && idx < 6 && !(idx === 0 && b.journal.length);
+  switch (empty ? "empty" : active) {
+    case "empty":
+      content = welcome(b, monitor.enabled);
+      break;
     case "Dashboard": {
-      const subset = c.series.slice(0, 2);
-      series = subset;
-      const control =
-        '<div class="switch"><button data-mode="expiry" class="' +
-        (dashboardMode === "expiry" ? "selected" : "") +
-        '">到期</button><button data-mode="today" class="' +
-        (dashboardMode === "today" ? "selected" : "") +
-        '">理论</button></div>';
-      content = dashboard(
-        b,
-        chartBox(series) +
-          "<small>" +
-          symbol +
-          " · " +
-          c.date +
-          " · 原始成本基准</small>",
-        control,
-      );
+      const result = dashboard(view, symbol, dashboardMode, monitor.points);
+      content = result.html;
+      ({ series, xs, history } = result);
       break;
     }
     case "Portfolio":
       content =
-        panel("Open positions", holdings(b.positions, b)) +
-        greekPanel(b) +
+        panel("手动持仓", holdings(b.positions, b, view)) +
+        greekPanel(b, symbol) +
+        greekRows(view) +
         panel(
           "Position analytics",
           table(
@@ -193,10 +197,10 @@ function render() {
                 p.type === "stock"
                   ? "—"
                   : s === p.strike
-                    ? "ATM"
-                    : intrinsic
-                      ? "ITM"
-                      : "OTM",
+                  ? "ATM"
+                  : intrinsic
+                  ? "ITM"
+                  : "OTM",
                 p.type === "stock" ? "—" : cash(intrinsic),
                 p.type === "stock" ? "—" : cash(mark(p, b) - intrinsic),
                 stats.roots.map(cash).join(" / ") || "—",
@@ -246,12 +250,12 @@ function render() {
       content = '<div id="sandbox"></div>';
       break;
     case "Settings":
-      content = settings(b);
+      content = settings(account);
       break;
   }
   const selector =
     '<select aria-label="分析标的" id="symbol">' +
-    Object.keys(b.quotes)
+    symbols
       .map(
         (k) =>
           "<option " + (k === symbol ? "selected" : "") + ">" + k + "</option>",
@@ -266,34 +270,48 @@ function render() {
     '</h1><p class="subtitle">' +
     descriptions[idx] +
     '</p></div><div class="actions">' +
-    (idx < 6 ? selector : "") +
-    (idx < 2
-      ? '<button class="primary" data-add>＋ Add position</button>'
+    (idx < 6 && symbols.length ? selector : "") +
+    (idx < 2 && symbols.length
+      ? '<button class="primary" data-add>＋ 录入持仓</button>'
       : "") +
     "</div></div>" +
+    (idx <= 6 && hasDemo(account)
+      ? '<div class="demo-notice">账簿含演示持仓，请勿与实际持仓混用。<button data-empty>新建空账户</button></div>'
+      : "") +
+    (idx <= 6 && symbols.length
+      ? feedBar(view, monitor.enabled, monitor.pending, symbol)
+      : "") +
     content +
     (["市场观察", "模拟沙盘"].includes(active)
       ? ""
-      : '<div class="foot">USD · 本地估值快照 ' +
-        b.asOf +
-        " · 初始数据为模拟持仓 · 手动报价 / 欧式 BSM</div>");
+      : '<div class="foot">USD · 手动账簿 ' +
+        account.asOf +
+        " · 欧式 BSM 情景估值 · 仅供分析</div>");
   if (active === "市场观察")
     leaveMarket = mountMarketWatch(document.querySelector("#market-watch"));
   if (active === "模拟沙盘")
     leaveSandbox = mountSandbox(document.querySelector("#sandbox"));
-  if (series) draw(series, samples(spot, legs), spot);
+  if (series) draw(series, xs ?? samples(spot, legs), spot, history);
 }
 function modal(html) {
   document.querySelector("#modal").innerHTML = html;
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) {
+    dialog.returnValue = "";
+    dialog.showModal();
+  }
 }
-async function commit(next) {
+async function commit(next, { auto, keepHistory } = {}) {
   if (busy) throw Error("正在保存，请稍后重试");
   busy = true;
   try {
     revision = await save(next, revision);
-    b = next;
-    dialog.close();
+    account = next;
+    if (auto != null) {
+      monitor.enabled = auto;
+      localStorage.setItem("tt-auto", auto ? "on" : "off");
+    }
+    monitor.reset(account, revision, keepHistory);
+    if (dialog.open) dialog.close("saved");
     scenarioInputs = {};
     rollInputs = {};
     render();
@@ -311,20 +329,23 @@ function download(name, data, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 let pendingImport;
+function previewImport(book) {
+  pendingImport = validate(book);
+  modal(
+    "<h2>替换当前账户？</h2><p>新账户含 " +
+      book.positions.length +
+      " 笔持仓、" +
+      book.journal.length +
+      ' 笔流水。替换后将重新记录盈亏曲线，请先备份需要保留的账户。</p><div class="actions"><button data-dismiss>取消</button><button data-export>备份当前账户</button><button class="primary" data-confirm-import>确认替换</button></div>',
+  );
+}
 function importBook() {
   const input = document.createElement("input");
   input.type = "file";
   input.accept = ".json,application/json";
   input.onchange = async () => {
     try {
-      pendingImport = validate(JSON.parse(await input.files[0].text()));
-      modal(
-        "<h2>替换当前账户？</h2><p>导入 " +
-          pendingImport.positions.length +
-          " 笔持仓、" +
-          pendingImport.journal.length +
-          ' 笔流水。可先导出当前账户作为备份。</p><div class="actions"><button data-dismiss>取消</button><button data-export>备份当前账户</button><button class="primary" data-confirm-import>确认替换</button></div>',
-      );
+      previewImport(JSON.parse(await input.files[0].text()));
     } catch (e) {
       notify(e.message);
     }
@@ -333,7 +354,7 @@ function importBook() {
 }
 document.addEventListener("click", async (event) => {
   const btn = event.target.closest("button");
-  if (!btn || !b) return;
+  if (!btn || !account) return;
   const d = btn.dataset;
   try {
     if (d.page) {
@@ -353,29 +374,83 @@ document.addEventListener("click", async (event) => {
       render();
       return;
     }
+    if ("toggleFeed" in d) {
+      monitor.toggle();
+      render();
+    }
+    if ("refresh" in d) {
+      monitor.refresh();
+      render();
+    }
+    if ("empty" in d) previewImport(emptyBook(today()));
+    if ("demo" in d) {
+      const response = await fetch("data/demo.json");
+      if (!response.ok) throw Error("演示账户读取失败");
+      previewImport(await response.json());
+    }
+    if ("fetchSpot" in d) {
+      const form = btn.form,
+        ticker = form.elements.symbol.value.trim().toUpperCase();
+      const tip = form.querySelector("#spotNote");
+      if (!/^[A-Z][A-Z0-9.-]{0,14}$/.test(ticker)) {
+        tip.textContent = "请先输入有效的美股代码。";
+        return;
+      }
+      btn.disabled = true;
+      tip.textContent = "正在获取参考价…";
+      try {
+        const data = await fetchQuotes(
+          { symbols: [ticker], contracts: [] },
+          AbortSignal.timeout(15000),
+        );
+        const q = data.stocks[ticker];
+        if (!q) throw Error(data.errors.join(" · ") || "无有效报价");
+        if (form.elements.symbol.value.trim().toUpperCase() !== ticker) return;
+        form.elements.spot.value = q.price;
+        tip.textContent =
+          "已填入 " + easternTime(q.time * 1000) + " ET 的参考价，可能延迟。";
+        updateEstimate(form, editingBook());
+      } catch (err) {
+        tip.textContent = "获取失败，可手填参考价。" + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
     if ("add" in d || d.edit) {
-      const p = b.positions.find((p) => p.id === d.edit);
-      modal(editor(b, p?.symbol ?? symbol, p));
-      updateEstimate(document.querySelector("#positionForm"), b);
+      const p = account.positions.find((p) => p.id === d.edit);
+      modal(editor(editingBook(), p?.symbol ?? symbol, p));
+      updateEstimate(document.querySelector("#positionForm"), editingBook());
     }
     if ("dismiss" in d) dialog.close();
     if (d.close) {
+      const view = monitor.view(),
+        leg = view.book.positions.find((p) => p.id === d.close);
       modal(
-        '<h2>确认平仓？</h2><p>按快照估值结清整笔持仓，回款或支出计入现金，已实现盈亏计入交易日志。</p><div class="actions"><button data-dismiss>取消</button><button class="primary" data-confirm-close="' +
-          d.close +
-          '">确认平仓</button></div>',
+        '<h2>登记整笔平仓</h2><form id="closeForm" data-id="' +
+          leg.id +
+          '">' +
+          '<p class="note">仅记账，不向券商下单。请按实际成交核对价格，当前估值为 ' +
+          cash(mark(leg, view.book)) +
+          "。</p>" +
+          field("成交单价 · USD", "fill", "", "number", 'min="0" required') +
+          '<div class="actions"><button type="button" data-dismiss>取消</button><button class="primary">确认登记</button></div></form>',
       );
     }
-    if (d.confirmClose) await commit(closePosition(b, d.confirmClose));
     if ("export" in d)
       download(
-        "ThetaTree-" + b.asOf + ".json",
-        JSON.stringify(b, null, 2),
+        "ThetaTree-" + account.asOf + ".json",
+        JSON.stringify(account, null, 2),
         "application/json",
       );
     if ("import" in d) importBook();
     if ("confirmImport" in d && pendingImport) {
-      await commit(pendingImport);
+      const auto = hasDemo(pendingImport)
+        ? false
+        : pendingImport.positions.length
+        ? monitor.enabled
+        : true;
+      await commit(pendingImport, { auto });
+      location.hash = "Dashboard";
       pendingImport = null;
     }
     if ("csv" in d) {
@@ -392,7 +467,7 @@ document.addEventListener("click", async (event) => {
         "ThetaTree-journal.csv",
         [
           keys.join(","),
-          ...b.journal.map((e) => keys.map((k) => e[k]).join(",")),
+          ...account.journal.map((e) => keys.map((k) => e[k]).join(",")),
         ].join("\r\n"),
         "text/csv",
       );
@@ -404,6 +479,7 @@ document.addEventListener("click", async (event) => {
     if ("qty" in d || "days" in d) {
       const key = "qty" in d ? "qty" : "days";
       scenarioInputs[key] = Number(d[key]);
+      if (key === "days") scenarioInputs.atExpiry = "expiry" in d;
       render();
     }
     if ("path" in d) {
@@ -435,6 +511,7 @@ document.addEventListener("change", (event) => {
       render();
       return;
     }
+    if (el.name === "days") scenarioInputs.atExpiry = false;
     scenarioInputs[el.name] = value;
     render();
   }
@@ -449,7 +526,15 @@ document.addEventListener("change", (event) => {
   }
 });
 document.addEventListener("input", (e) => {
-  if (e.target.closest("#positionForm")) updateEstimate(e.target.form, b);
+  if (e.target.closest("#positionForm")) {
+    const form = e.target.form;
+    if (e.target.name === "symbol") {
+      form.elements.spot.value =
+        account.quotes[e.target.value.trim().toUpperCase()] ?? "";
+      form.querySelector("#spotNote").textContent = "";
+    }
+    updateEstimate(form, editingBook());
+  }
 });
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -459,7 +544,7 @@ document.addEventListener("submit", async (e) => {
       const f = new FormData(form),
         n = (k) => Number(f.get(k));
       await commit({
-        ...b,
+        ...account,
         asOf: f.get("asOf"),
         cash: n("cash"),
         rate: n("rate") / 100,
@@ -470,9 +555,19 @@ document.addEventListener("submit", async (e) => {
         thresholds: [0, 1, 2].map((i) => n("dte" + i)),
       });
     }
+    if (form.id === "closeForm") {
+      await commit(
+        closePosition(
+          editingBook(),
+          form.dataset.id,
+          form.elements.fill.valueAsNumber,
+        ),
+        { keepHistory: true },
+      );
+    }
     if (form.id === "positionForm") {
-      const { p, spot, trade } = readPosition(form, b),
-        next = structuredClone(b);
+      const { p, spot, trade } = readPosition(form, account),
+        next = structuredClone(editingBook());
       next.quotes[p.symbol] = spot;
       const index = next.positions.findIndex((x) => x.id === p.id);
       const flow = -p.entry * units(p) - p.commission;
@@ -494,10 +589,10 @@ document.addEventListener("submit", async (e) => {
       } else {
         next.positions.push(p);
         if (trade) {
-          if (p.open !== b.asOf) throw Error("开仓交易日期须等于估值日");
+          if (p.open !== next.asOf) throw Error("开仓交易日期须等于估值日");
           next.cash += flow;
           next.journal.push({
-            date: b.asOf,
+            date: next.asOf,
             event: "Open",
             positionId: p.id,
             symbol: p.symbol,
@@ -508,7 +603,8 @@ document.addEventListener("submit", async (e) => {
           });
         }
       }
-      await commit(next);
+      symbol = p.symbol;
+      await commit(next, { keepHistory: trade && index < 0 });
     }
   } catch (err) {
     if (dialog.open) {
@@ -523,8 +619,18 @@ document.addEventListener("submit", async (e) => {
     } else notify(err.message);
   }
 });
+dialog.addEventListener("close", () => {
+  // A poll may have completed while an editor was open.
+  if (
+    account &&
+    dialog.returnValue !== "saved" &&
+    pages.indexOf(page()) <= 6 &&
+    !busy
+  )
+    render();
+});
 window.addEventListener("hashchange", () => {
-  if (b) {
+  if (account) {
     render();
     scrollTo(0, 0);
   }
@@ -534,14 +640,15 @@ try {
     localStorage.getItem("tt-theme") ?? "dark";
   const stored = await load();
   if (stored) {
-    b = validate(stored.book);
+    account = validate(stored.book);
     revision = stored.revision;
   } else {
-    const response = await fetch("data/demo.json");
-    if (!response.ok) throw Error("演示账户读取失败");
-    b = validate(await response.json());
-    revision = await save(b, 0);
+    account = emptyBook(today());
+    revision = await save(account, 0);
   }
+  if (hasDemo(account) && !localStorage.getItem("tt-auto"))
+    monitor.enabled = false;
+  monitor.reset(account, revision);
   render();
 } catch (e) {
   app.textContent =

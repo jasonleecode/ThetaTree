@@ -1,11 +1,13 @@
-import { units, model } from "./portfolio.js";
+import { units, model, isOpen } from "./portfolio.js";
 export function risk(positions, b) {
   let assignment = 0,
     protectedShares = 0,
     shares = 0,
     uncovered = 0;
   for (const symbol of new Set(positions.map((p) => p.symbol))) {
-    const legs = positions.filter((p) => p.symbol === symbol);
+    const legs = positions.filter(
+      (p) => p.symbol === symbol && (p.type === "stock" || isOpen(p, b)),
+    );
     const count = (f) => legs.filter(f).reduce((s, p) => s + units(p), 0);
     const stock = Math.max(
       0,

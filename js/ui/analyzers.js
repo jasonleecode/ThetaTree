@@ -25,20 +25,35 @@ export function scenario(b, symbol, s) {
     .map((p) => ({ ...p }));
   const put = legs.find((p) => p.type === "put" && p.quantity > 0),
     call = legs.find((p) => p.type === "call");
+  // A changed strike no longer identifies the quoted contract.
+  function setStrike(p, strike) {
+    if (p && strike != null && strike !== p.strike) {
+      p.strike = strike;
+      p.market = null;
+      p.greeks = null;
+    }
+  }
   if (put) {
     put.quantity = s.qty ?? put.quantity;
-    put.strike = s.strike ?? put.strike;
+    setStrike(put, s.strike);
     put.entry = s.entry ?? put.entry;
   }
-  if (call) call.strike = s.callStrike ?? call.strike;
+  setStrike(call, s.callStrike);
   const horizon = legs.reduce(
-    (d, p) => Math.max(d, p.expiration ? daysBetween(b.asOf, p.expiration) : 0),
+    (d, p) =>
+      Math.max(d, p.type !== "stock" ? daysBetween(b.asOf, p.expiration) : 0),
     0,
   );
   const days = s.days ?? horizon,
     date = addDays(b.asOf, days);
   const spot = s.spot ?? b.quotes[symbol],
-    book = b;
+    book =
+      b.dayFraction > 0 &&
+      horizon === 0 &&
+      days === 0 &&
+      (s.atExpiry ?? s.days == null)
+        ? { ...b, settleToday: true }
+        : b;
   const value = (subset, x, day = date) =>
     payoff(subset, book, x, day, s.base ?? "cost", (s.iv ?? 0) / 100);
   const stock = legs.filter((p) => p.type === "stock"),
@@ -113,7 +128,7 @@ export function controls(c, s) {
     (c.call
       ? field("Call 行权价", "callStrike", c.call.strike, "number", 'min=".01"')
       : "") +
-    '</div><div class="actions"><button data-days="0">估值日</button><button data-days="' +
+    '</div><div class="actions"><button data-days="0">估值日</button><button data-expiry data-days="' +
     c.horizon +
     '">最终到期日</button>' +
     (c.put

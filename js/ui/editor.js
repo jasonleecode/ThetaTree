@@ -1,25 +1,25 @@
-import { field, select, esc, cash, line, number } from "./components.js";
+import { field, select, cash, number } from "./components.js";
 import { names } from "../core/greeks.js";
-import { model, daysBetween, addDays, mark, units } from "../core/portfolio.js";
+import { model, daysBetween, addDays } from "../core/portfolio.js";
 import { impliedVolatility } from "../core/pricing.js";
 export function editor(b, symbol, p) {
   const today = b.asOf,
     type = p?.type ?? "stock";
   return (
     "<h2>" +
-    (p ? "编辑持仓" : "Add position") +
+    (p ? "编辑持仓" : "手动录入持仓") +
     '</h2><form id="positionForm" data-id="' +
     (p?.id ?? "") +
     '"><div class="formgrid">' +
     field(
-      "Symbol",
+      "美股代码",
       "symbol",
       p?.symbol ?? symbol,
       "text",
       'required maxlength="20" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*"',
     ) +
     select(
-      "Instrument",
+      "品种",
       "type",
       [
         ["stock", "Stock"],
@@ -29,7 +29,7 @@ export function editor(b, symbol, p) {
       type,
     ) +
     select(
-      "Direction",
+      "持仓方向",
       "side",
       [
         ["1", "Long · 买入"],
@@ -38,35 +38,36 @@ export function editor(b, symbol, p) {
       p?.quantity < 0 ? -1 : 1,
     ) +
     field(
-      "Quantity · 股或张",
+      "数量 · 股或张",
       "qty",
       Math.abs(p?.quantity ?? 1),
       "number",
       'required min="1"',
     ) +
     field(
-      "Underlying price · USD",
+      "标的参考价 · USD",
       "spot",
       b.quotes[symbol],
       "number",
       'required min=".000001"',
     ) +
     field(
-      "Entry price · USD",
+      "每股成本 / 权利金 · USD",
       "entry",
-      p?.entry ?? 0,
+      p?.entry ?? "",
       "number",
       'required min="0"',
     ) +
+    '<div class="wide row"><button type="button" data-fetch-spot>获取参考价</button><small id="spotNote">自动行情只更新分析视图，手动快照保留此价格。</small></div>' +
     field(
-      "Commission · USD",
+      "整笔佣金 · USD",
       "commission",
       p?.commission ?? 0,
       "number",
       'required min="0"',
     ) +
     field(
-      "Open date",
+      "开仓日期",
       "open",
       p?.open ?? today,
       "date",
@@ -74,34 +75,41 @@ export function editor(b, symbol, p) {
     ) +
     '<div class="wide formgrid" id="optFields">' +
     field(
-      "Contract multiplier",
+      "合约乘数",
       "multiplier",
       type === "stock" ? 100 : p.multiplier,
       "number",
       'required min="1"',
     ) +
     field(
-      "Strike · USD",
+      "行权价 · USD",
       "strike",
-      p?.strike ?? b.quotes[symbol],
+      p?.strike ?? "",
       "number",
       'required min=".000001"',
     ) +
     field(
-      "Expiration date",
+      "到期日",
       "expiration",
       p?.expiration ?? addDays(today, 365),
       "date",
       "required",
     ) +
-    field("IV · %", "iv", (p?.iv ?? 0.55) * 100, "number", 'required min="0"') +
     field(
-      "Market price · 留空采用模型",
+      "备用 IV · %",
+      "iv",
+      p?.iv != null ? Number((p.iv * 100).toFixed(8)) : 55,
+      "number",
+      'required min="0"',
+    ) +
+    field(
+      "手动期权价 · 留空采用模型",
       "market",
       p?.market,
       "number",
       'min="0"',
     ) +
+    '<small class="wide">备用 IV 默认 55% 为示例。公开模式用它重估期权和 Greeks，手动期权价与手动 Greeks 仅供手动快照使用。</small>' +
     '<details><summary>开仓参考值（用于相对变化提醒）</summary><div class="formgrid">' +
     field(
       "开仓标的价格",
@@ -137,9 +145,7 @@ export function editor(b, symbol, p) {
       : "") +
     '<div class="actions">' +
     (p
-      ? '<button type="button" data-close="' +
-        p.id +
-        '">按当前估值平仓</button>'
+      ? '<button type="button" data-close="' + p.id + '">登记平仓</button>'
       : "") +
     '<button type="button" data-dismiss>取消</button><button class="primary">保存持仓</button></div></form>'
   );
@@ -181,6 +187,7 @@ export function updateEstimate(form, b) {
   for (const input of opts.querySelectorAll("input")) input.disabled = stock;
   if (stock) return;
   try {
+    if (!form.elements.spot.value || !form.elements.strike.value) throw Error();
     const { p, spot } = readPosition(form, b),
       g = model(p, b, spot);
     const inferred =

@@ -11,9 +11,26 @@ const date = (s) =>
 function check(ok, message) {
   if (!ok) throw Error(message);
 }
+export function emptyBook(date) {
+  return {
+    version: 1,
+    asOf: date,
+    cash: 0,
+    quotes: {},
+    positions: [],
+    journal: [],
+    rate: 0.04,
+    dividend: 0,
+    budget: 2000,
+    minimumCoverage: 0.75,
+    thresholds: [90, 60, 30],
+  };
+}
 export function validate(b) {
   check(
     b?.version === 1 &&
+      !Object.hasOwn(b, "dayFraction") &&
+      !Object.hasOwn(b, "settleToday") &&
       date(b.asOf) &&
       finite(b.cash) &&
       finite(b.rate) &&
@@ -22,7 +39,8 @@ export function validate(b) {
   );
   check(
     b.quotes &&
-      Object.keys(b.quotes).length &&
+      typeof b.quotes === "object" &&
+      !Array.isArray(b.quotes) &&
       Object.entries(b.quotes).every(
         ([k, v]) => symbol(k) && finite(v) && v > 0,
       ),
